@@ -1,12 +1,12 @@
 # midoriframe
 
-midoriframe 把一份描述 MIPS 指令的 `.mdr` 文件编译成 BUAA CO P5 风格的五级流水线 Verilog 工程。用 DSL 写出每条指令的计算、访存、跳转和写回，编译器按 P5 的流水级生成控制器和流水寄存器，阻塞由独立的 `STALL` 模块判断。命令行工具名为 `mdrframe`。
+midoriframe 把一份描述 MIPS 指令的 `.mdr` 文件编译成 BUAA CO 五级流水线 Verilog 工程。用 DSL 写出每条指令的计算、访存、跳转和写回，编译器生成分级控制器和流水寄存器，阻塞由独立的 `STALL` 模块判断。命令行工具名为 `mdrframe`，默认编译目标为 P6。
 
 ## 使用限制
 
 每条动态指令最多写回一个通用寄存器（GPR）。候选目标可以在流水线中逐步缩小，但到写回时必须只剩一个目标，或者取消写回。每条执行路径最多访问一次数据存储器。DM 读写只能在 M 级执行，生成的 P5 工程只支持整字写入。D、E、M 级都可以跳转或清槽。同一条指令里，跳转只能写在最后一个清槽操作所在的流水级或更晚的级。
 
-编译器每次读取一个 `.mdr` 文件。`for` 循环须能在编译期展开。DSL 限于定宽组合计算和 P5 指令级操作，不提供数组、用户函数、`while`、`case`、多周期乘除、HI/LO、中断或异常。完整约束见 [SPEC.md](SPEC.md)。
+编译器每次读取一个 `.mdr` 文件。`for` 循环须能在编译期展开。P6 支持 HI/LO 读取和延迟写入，每条指令最多包含一次 `mdu_write_hi` 和一次 `mdu_write_lo`，写入原语须位于 E 级。同一执行路径中先写后读同一个 HI 或 LO 的行为未定义，由程序保证访问顺序。P5 不接受 MDU 原语。DSL 不提供数组、用户函数、`while`、`case`、中断或异常。完整约束见 [SPEC.md](SPEC.md)。
 
 
 ## 快速开始
@@ -26,13 +26,19 @@ ctest --test-dir build --output-on-failure
 仿真可以使用 Icarus Verilog 提供的 `iverilog` 与 `vvp`。
 
 ```sh
-./build/mdrframe -o build/p5 --program tests/p5_smoke.hex examples/p5.mdr
-cd build/p5
-iverilog -g2005 -s mips_tb -o sim.vvp -f files.f # 或者直接使用 iverilog -o sim *.v *.vh
+./build/mdrframe --buaa=p6 -o build/p6 --program tests/p5_smoke.hex examples/p6.mdr
+cd build/p6
+iverilog -g2005 -s mips_txt -o sim.vvp -f files.f
 vvp sim.vvp
 ```
 
-默认在当前目录生成 `<输入文件名>.rtl/`，也可用 `-o` 指定目录。`--program` 把机器码镜像复制为 `code.txt`。省略时沿用输出目录已有的镜像，新目录则填充零指令。从生成目录运行仿真，IM 在那里读取 `code.txt`，testbench 在那里写入 `wave.vcd`。
+默认在当前目录生成 `<输入文件名>.rtl/`，也可用 `-o` 指定目录。`--program` 把机器码镜像复制为 `code.txt`。省略时沿用输出目录已有的镜像，新目录则填充零指令。从生成目录运行仿真，存储器读取该目录下的 `code.txt`，testbench 写入 `wave.vcd`。
+
+`--buaa=p6` 使用课程 P6 顶层接口，IM、DM 由外部 testbench 提供，寄存器和内存写入通过顶层端口输出。工程附带的 P6 testbench 为提供的文件原文，模块名为 `mips_txt`。`--buaa=p5` 生成内置 IM、DM 的工程，testbench 模块名为 `mips_tb`。
+
+```sh
+./build/mdrframe --buaa=p5 -o build/p5 --program tests/p5_smoke.hex examples/p5.mdr
+```
 
 ## 语法速览
 
@@ -68,6 +74,9 @@ lw {
 | `grf_read(r)` | `GPR[r]` 寄存器的值 |
 | `dm_read(addr, size)` | 在 M 级按字节地址读取 DM。`size` 须为常量 1、2 或 4 |
 | `dm_write(addr, val)` | 在 M 级写入 32 位整字，忽略 `addr` 的低两位 |
+| `dm_write(addr, size, val)` | P6 在 M 级写入 1 或 2 字节，由低地址位选择字节通道 |
+| `mdu_write_hi(val, lag)`、`mdu_write_lo(val, lag)` | P6 在 E 级提交 HI/LO 写入，`lag` 可为运行期值 |
+| `mdu_read_hi()`、`mdu_read_lo()` | P6 在 E 或 M 级读取 HI/LO |
 | `jump(addr)` | 可写在 D、E、M 级。默认执行延迟槽，再从 `addr` 继续 |
 | `annul_delay_slot()` | 可写在 D、E、M 级。清空本条指令的延迟槽 |
 | `update bitmap` | 指定可能的 GPR 写入目标。首次更新设定目标集合，后续取交集 |
@@ -79,15 +88,17 @@ lw {
 
 | 命令选项 | 输出 |
 |---|---|
-| `--emit=verilog` | 默认模式，生成 P5 风格的 Verilog 工程和 `files.f` |
+| `--buaa=p6`、`--buaa=p5` | 选择编译目标，默认为 P6 |
+| `--emit=verilog` | 默认模式，生成所选目标的 Verilog 工程和 `files.f` |
 | `--emit=ir` | 带位宽、流水级和执行条件的中间表示 |
 | `--emit=deps` | GPR 使用级、跨级传递和 Promise 路径等依赖信息 |
 
 - [P5 基础指令集](examples/p5.mdr)包含可直接生成工程的 16 条指令。
+- [P6 指令集](examples/p6.mdr)包含乘除法、HI/LO 和字节、半字访存定义。
 - [动态目的寄存器](examples/lrm.mdr)展示如何根据内存读数收缩写回目标。
 - [条件就绪时序](examples/conditional.mdr)展示一条指令可在不同流水边界转发。
 
-CMake 找到 Icarus Verilog 时，CTest 会运行生成工程的仿真测试。也可以把本地手写 P5 工程交给对拍脚本。它比较每拍的取指 PC、D 级指令、阻塞信号，以及寄存器和内存写入。
+CMake 找到 Icarus Verilog 时，CTest 会运行生成工程的仿真测试。P6 验证还需要 Python 3，覆盖 MDU 延迟、条件阻塞和字节通道。也可以把本地手写 P5 工程交给对拍脚本。它比较每拍的取指 PC、D 级指令、阻塞信号，以及寄存器和内存写入。
 
 ```sh
 python tests/compare_p5.py --mdrframe build/mdrframe --p5 /path/to/handwritten-p5

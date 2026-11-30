@@ -14,6 +14,8 @@ void emitVerilog(const ModuleIR& module, const std::filesystem::path& directory,
 namespace rtl {
 struct PipelineLayout {
     unsigned rfPorts;
+    Target target = Target::P6;
+    unsigned mduLagBits = 1;
     unsigned deBits = 1;
     unsigned emBits = 1;
 };

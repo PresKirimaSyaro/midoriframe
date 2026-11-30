@@ -3,6 +3,7 @@
 module STALL(
     input [31:0] req_d, req_e, req_m,
     input [`MDR_PW-1:0] ep, mp, wp,
+    input need_mdu, start, buzy,
     output stall
 );
     function check;
@@ -26,6 +27,6 @@ module STALL(
             assign waiting[r] = (req_d[r] | req_e[r] | req_m[r]) && check(NUMBER, tuse, ep, mp, wp);
         end
     endgenerate
-    assign stall = |waiting;
+    assign stall = (|waiting) || (need_mdu && (start || buzy));
 endmodule
 

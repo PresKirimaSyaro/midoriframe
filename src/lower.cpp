@@ -63,8 +63,28 @@ private:
         const Expr* firstJump = nullptr;
         Stage firstJumpStage = Stage::W;
         Stage lastAnnulStage = Stage::Decode;
+        unsigned hiWrites = 0, loWrites = 0;
+        auto expression = [&](auto&& self, ExprId id, Stage stage) -> void {
+            if (!id) return;
+            const auto& expr = program_.expr(id);
+            if (expr.kind == ExprKind::Call && expr.text.starts_with("mdu_")) {
+                requireMdu(expr);
+                const bool write = expr.text == "mdu_write_hi" || expr.text == "mdu_write_lo";
+                if (write && stage != Stage::E)
+                    throw Error(expr.location, expr.text + " is only available in E");
+                if (!write && stage != Stage::E && stage != Stage::M)
+                    throw Error(expr.location, expr.text + " is only available in E or M");
+                if ((expr.text == "mdu_write_hi" && ++hiWrites > 1) ||
+                    (expr.text == "mdu_write_lo" && ++loWrites > 1))
+                    throw Error(expr.location, "at most one " + expr.text + " call is allowed per instruction");
+            }
+            for (auto operand : expr.operands) self(self, operand, stage);
+        };
         auto scan = [&](auto&& self, const std::vector<Stmt>& statements, Stage stage) -> void {
             for (const auto& stmt : statements) {
+                expression(expression, stmt.first, stage);
+                expression(expression, stmt.second, stage);
+                expression(expression, stmt.third, stage);
                 if (stmt.kind == StmtKind::Effect) {
                     const auto& call = program_.expr(stmt.first);
                     if (call.text == "jump" && stage < firstJumpStage) {
@@ -77,6 +97,7 @@ private:
                 self(self, stmt.otherwise, stage);
             }
         };
+        scan(scan, source_.declarations, Stage::Decode);
         for (const auto& stage : source_.stages) scan(scan, stage.statements, stage.stage);
         if (firstJump && firstJumpStage < lastAnnulStage)
             throw Error(firstJump->location, std::string("jump in ") + stageName(firstJumpStage) +
@@ -360,6 +381,15 @@ private:
             }
             return data;
         }
+        if (expr.text == "mdu_read_hi" || expr.text == "mdu_read_lo") {
+            requireMdu(expr);
+            arity(expr, 0);
+            if (stage_ != Stage::E && stage_ != Stage::M)
+                throw Error(expr.location, expr.text + " is only available in E or M");
+            const auto data = make(expr.text, "", {32}, expr.location, {}, HiLo);
+            effect(expr.text, expr.location, {data});
+            return data;
+        }
         if (expr.text == "dm_read") {
             arity(expr, 2);
             requireStage(expr, Stage::M);
@@ -376,6 +406,10 @@ private:
 
     void effect(std::string op, Location at, std::vector<ValueId> operands = {}) {
         if (!active_) return;
+        if (op.starts_with("mdu_write_"))
+            for (const auto& previous : ir_.effects)
+                if (previous.op == op)
+                    throw Error(at, "at most one " + op + " call is allowed per instruction");
         auto category = [](std::string_view operation) -> std::string_view {
             if (operation.starts_with("dm.")) return "memory access";
             if (operation == "promise.yield") return "yield";
@@ -399,6 +433,16 @@ private:
     }
 
     void effectCall(const Expr& expr) {
+        if (expr.text == "mdu_write_hi" || expr.text == "mdu_write_lo") {
+            requireMdu(expr);
+            requireStage(expr, Stage::E);
+            arity(expr, 2);
+            const auto data = fit(expression(expr.operands[0]), 32, expr.location, "mdu-data");
+            const auto lag = expression(expr.operands[1]);
+            const auto cycles = fit(lag, value(lag).type.width, expr.location, "mdu-lag");
+            effect(expr.text, expr.location, {data, cycles});
+            return;
+        }
         if (expr.text == "jump" || expr.text == "annul_delay_slot") {
             arity(expr, expr.text == "jump" ? 1 : 0);
             std::vector<ValueId> args;
@@ -410,7 +454,7 @@ private:
         if (expr.text != "dm_write") throw Error(expr.location, "unknown effect primitive '" + expr.text + "'");
         requireStage(expr, Stage::M);
         unsigned size = 4;
-        if (options_.narrowWrites && expr.operands.size() == 3) {
+        if ((options_.target == Target::P6 || options_.narrowWrites) && expr.operands.size() == 3) {
             size = memorySize(expression(expr.operands[1]), expr.location);
             if (size == 4) throw Error(expr.location, "use two arguments for a word store");
         } else {
@@ -419,6 +463,11 @@ private:
         auto address = memoryAddress(expr.operands.front(), size, expr.location);
         auto data = fit(expression(expr.operands.back()), size * 8, expr.location, "dm-data");
         effect("dm.write." + std::to_string(size), expr.location, {address, data});
+    }
+
+    void requireMdu(const Expr& expr) const {
+        if (options_.target != Target::P6)
+            throw Error(expr.location, expr.text + " requires --buaa=p6");
     }
 
     void declare(const Stmt& stmt) {
@@ -571,6 +620,7 @@ private:
 
 ModuleIR lower(const Program& program, Options options) {
     ModuleIR module;
+    module.target = options.target;
     std::set<std::string> names;
     for (const auto& instruction : program.instructions) {
         if (!names.insert(instruction.name).second)

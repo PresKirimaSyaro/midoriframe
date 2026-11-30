@@ -25,7 +25,7 @@ conditional_jm {
 ]=])
 
 execute_process(
-    COMMAND "${MDRFRAME}" -o "${OUT}" "${OUT}/combined.mdr"
+    COMMAND "${MDRFRAME}" --buaa=p5 -o "${OUT}" "${OUT}/combined.mdr"
     RESULT_VARIABLE result ERROR_VARIABLE error
 )
 if(NOT result EQUAL 0)

@@ -12,7 +12,7 @@ add_executable(mdrframe
     src/verilog_top.cpp
 )
 set(rtl_resources "")
-foreach(file IN ITEMS IM.v DM.v RF.v STALL.v FDreg.v DEreg.v EMreg.v MWreg.v Promise.vh mips_tb.v)
+foreach(file IN ITEMS IM.v DM.v RF.v STALL.v FDreg.v DEreg.v EMreg.v MWreg.v Promise.vh MDU.v mips_tb.v p6/mips_tb.v)
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/rtl/${file}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
     file(READ "${path}" bytes HEX)
@@ -74,6 +74,14 @@ if(BUILD_TESTING)
     find_program(MDR_IVERILOG iverilog)
     find_program(MDR_VVP vvp)
     if(MDR_IVERILOG AND MDR_VVP)
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rtl_p6 COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_p6.py"
+                "--mdrframe" "$<TARGET_FILE:mdrframe>"
+                "--iverilog" "${MDR_IVERILOG}" "--vvp" "${MDR_VVP}"
+                "--out" "${CMAKE_CURRENT_BINARY_DIR}/rtl_p6")
+        endif()
         function(check_verilog name image dynamic)
             add_test(NAME "${name}" COMMAND "${CMAKE_COMMAND}"
                 "-DMDRFRAME=$<TARGET_FILE:mdrframe>"

@@ -67,6 +67,8 @@ struct InstructionCode {
     std::array<std::vector<Drive>, 3> jumps, annuls;
     std::array<std::vector<Drive>, 2> laterControl;
     std::vector<Drive> addresses, stores;
+    std::vector<Drive> byteEnables, mduNeeded;
+    std::array<std::vector<Drive>, 2> mduWrites, mduLags;
     std::array<std::vector<std::string>, 2> payload;
     std::array<std::vector<Drive>, 2> payloadDrivers;
     std::array<unsigned, 2> payloadBits{};
@@ -88,14 +90,15 @@ struct PromiseNames {
 
 class InstructionEmitter {
 public:
-    InstructionEmitter(const InstructionIR& ir, std::array<SharedLogic, 3>& shared)
-        : ir_(ir), prefix_("i_" + ir.name + "_"), shared_(shared), constants_(ir) {}
+    InstructionEmitter(const InstructionIR& ir, std::array<SharedLogic, 3>& shared, Target target = Target::P6)
+        : ir_(ir), prefix_("i_" + ir.name + "_"), shared_(shared), constants_(ir), target_(target) {}
 
     std::string match() { return truth(get(ir_.match, Stage::D)); }
 
     InstructionCode run() {
         code_.name = ir_.name;
         requests();
+        mdu();
         control();
         memory();
         for (auto stage : {Stage::D, Stage::E, Stage::M}) promise(stage);
@@ -198,6 +201,8 @@ private:
         if (v.op == "literal") return emit(cast(v.detail, type.isSigned));
         if (v.op == "undef") return emit(std::to_string(type.width) + "'bx");
         if (v.op == "grf.read") return emit(cast(read(id, stage), type.isSigned));
+        if (v.op == "mdu_read_hi" || v.op == "mdu_read_lo")
+            return emit(cast(v.op == "mdu_read_hi" ? "HI" : "LO", type.isSigned));
         if (v.op == "dm.read") {
             const auto address = self(0);
             std::string data = "word";
@@ -290,6 +295,54 @@ private:
         }
     }
 
+    std::string knownInD(ValueId id) {
+        const auto& value = node(id);
+        if ((value.sources & runtimeSources) == 0) return "1'b1";
+        if (value.sources & (Memory | HiLo)) return "1'b0";
+        if (auto cached = knownD_.find(id); cached != knownD_.end()) return cached->second;
+        std::string known;
+        if (value.op == "grf.read") {
+            const auto number = get(value.operands[0], Stage::D);
+            known = "(" + number + " == 5'd0 || (|(req_d & (32'd1 << " + number + "))))";
+        } else {
+            for (auto operand : value.operands) {
+                const auto condition = knownInD(operand);
+                if (condition == "1'b0") return condition;
+                if (condition == "1'b1") continue;
+                if (!known.empty()) known += " && ";
+                known += condition;
+            }
+        }
+        const auto result = known.empty() ? "1'b1" : wire(Stage::D, {1}, known);
+        knownD_.emplace(id, result);
+        return result;
+    }
+
+    std::string mduGuard(const Guard& tests) {
+        std::string known;
+        for (auto term : tests) {
+            const auto condition = knownInD(term.value);
+            if (condition == "1'b0") return "1'b1";
+            if (condition == "1'b1") continue;
+            if (!known.empty()) known += " && ";
+            known += condition;
+        }
+        const auto enabled = guard(tests, Stage::D);
+        return known.empty() ? enabled : "!(" + known + ") || (" + enabled + ")";
+    }
+
+    void mdu() {
+        for (const auto& effect : ir_.effects) {
+            if (!effect.op.starts_with("mdu_")) continue;
+            code_.mduNeeded.push_back({mduGuard(effect.guard), ""});
+            if (!effect.op.starts_with("mdu_write_")) continue;
+            const auto bank = effect.op == "mdu_write_hi" ? 0 : 1;
+            const auto enabled = guard(effect.guard, Stage::E);
+            code_.mduWrites[bank].push_back({enabled, get(effect.operands[0], Stage::E)});
+            code_.mduLags[bank].push_back({enabled, get(effect.operands[1], Stage::E)});
+        }
+    }
+
     void control() {
         std::array<std::string, 3> earlierJump;
         for (const auto& e : ir_.effects) {
@@ -330,11 +383,24 @@ private:
             if (e.op == "dm.read") {
                 addressId = node(e.operands[0]).operands[0];
             } else {
-                if (e.op != "dm.write.4") throw Error(e.location, "P5 Verilog output supports only whole-word stores");
+                if (target_ == Target::P5 && e.op != "dm.write.4")
+                    throw Error(e.location, "P5 Verilog output supports only whole-word stores");
                 if (node(e.operands[0]).sources & Memory || node(e.operands[1]).sources & Memory)
                     throw Error(e.location, "memory write cannot depend on a memory result");
                 addressId = e.operands[0];
-                code_.stores.push_back({condition, get(e.operands[1], Stage::M)});
+                auto data = get(e.operands[1], Stage::M);
+                const auto address = get(addressId, Stage::M);
+                std::string byteEnable = "4'hf";
+                if (e.op == "dm.write.1") {
+                    data = "{4{" + data + "[7:0]}}";
+                    byteEnable = "4'h1 << " + address + "[1:0]";
+                }
+                if (e.op == "dm.write.2") {
+                    data = "{2{" + data + "[15:0]}}";
+                    byteEnable = "4'h3 << {" + address + "[1], 1'b0}";
+                }
+                code_.stores.push_back({condition, std::move(data)});
+                code_.byteEnables.push_back({condition, std::move(byteEnable)});
             }
             code_.addresses.push_back({condition, get(addressId, Stage::M)});
         }
@@ -403,6 +469,8 @@ private:
     std::array<SharedLogic, 3>& shared_;
     InstructionCode code_;
     detail::Constants constants_;
+    Target target_;
+    std::map<ValueId, std::string> knownD_;
     unsigned signal_ = 0;
     std::map<std::tuple<ValueId, Stage, unsigned, bool>, std::string> values_;
     std::array<std::ostringstream, 3> declarations_, procedures_;
@@ -693,6 +761,15 @@ void emitPorts(std::ostream& out, Stage stage, const PipelineLayout& layout) {
     default: break;
     }
     out << "    output [31:0] dest,\n    output do_jump, do_annul,\n";
+    if (layout.target == Target::P6) {
+        if (stage == Stage::D) out << "    output need_mdu,\n";
+        else out << "    input [31:0] HI, LO,\n";
+        if (stage == Stage::E)
+            out << "    output write_hi, write_lo, start,\n"
+                << "    output [31:0] hi_data, lo_data,\n"
+                << "    output [" << layout.mduLagBits - 1 << ":0] hi_lag, lo_lag,\n";
+        if (stage == Stage::M) out << "    output [3:0] byteen,\n";
+    }
     if (stage != Stage::M) out << "    output may_control_later,\n";
     out << "    output reg [`MDR_PW-1:0] promise_out\n);\n";
 }
@@ -707,7 +784,10 @@ ControllerFiles controllers(const ModuleIR& module, PipelineLayout& layout) {
     for (auto& stage : shared) stage.reuse(decode);
     std::vector<InstructionCode> instructions;
     for (const auto& instruction : module.instructions) {
-        instructions.push_back(InstructionEmitter(instruction, shared).run());
+        instructions.push_back(InstructionEmitter(instruction, shared, module.target).run());
+        for (const auto& effect : instruction.effects)
+            if (effect.op.starts_with("mdu_write_"))
+                layout.mduLagBits = std::max(layout.mduLagBits, instruction.value(effect.operands[1]).type.width);
         layout.deBits = std::max(layout.deBits, instructions.back().payloadBits[0]);
         layout.emBits = std::max(layout.emBits, instructions.back().payloadBits[1]);
     }
@@ -739,6 +819,23 @@ ControllerFiles controllers(const ModuleIR& module, PipelineLayout& layout) {
             signals.emit("addr", 32, [](const InstructionCode& code) -> const auto& { return code.addresses; });
             signals.emit("data", 32, [](const InstructionCode& code) -> const auto& { return code.stores; });
             signals.emit("store", 1, [](const InstructionCode& code) -> const auto& { return code.stores; }, true);
+        }
+        if (layout.target == Target::P6) {
+            if (stage == Stage::D)
+                signals.emit("need_mdu", 1, [](const InstructionCode& code) -> const auto& { return code.mduNeeded; }, true);
+            if (stage == Stage::M)
+                signals.emit("byteen", 4, [](const InstructionCode& code) -> const auto& { return code.byteEnables; });
+            if (stage == Stage::E) {
+                for (unsigned bank = 0; bank < 2; ++bank) {
+                    const std::string name = bank == 0 ? "hi" : "lo";
+                    const auto writes = [bank](const InstructionCode& code) -> const auto& { return code.mduWrites[bank]; };
+                    signals.emit("write_" + name, 1, writes, true);
+                    signals.emit(name + "_data", 32, writes);
+                    signals.emit(name + "_lag", layout.mduLagBits,
+                        [bank](const InstructionCode& code) -> const auto& { return code.mduLags[bank]; });
+                }
+                out << "    assign start = (write_hi && (|hi_lag)) || (write_lo && (|lo_lag));\n";
+            }
         }
         const auto jumps = [index](const InstructionCode& code) -> const auto& { return code.jumps[index]; };
         signals.emit("do_jump", 1, jumps, true);

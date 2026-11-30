@@ -1,0 +1,74 @@
+hlswap {
+    match(ins[31:26] == 6'h3f);
+    E {
+        lo: 32 = mdu_read_lo();
+        hi: 32 = mdu_read_hi();
+        mdu_write_hi(lo, 0);
+        mdu_write_lo(hi, 0);
+    }
+}
+lag_rf {
+    match(ins[31:26] == 6'h36);
+    E {
+        mdu_write_lo(grf_read(ins[25:21]), grf_read(ins[20:16]));
+    }
+}
+lagpair {
+    match(ins[31:26] == 6'h3e);
+    E {
+        mdu_write_hi(grf_read(ins[25:21]), ins[15:8]);
+        mdu_write_lo(grf_read(ins[20:16]), ins[7:0]);
+    }
+}
+cond_d {
+    match(ins[31:26] == 6'h38);
+    value: 32;
+    D { value = grf_read(ins[25:21]); }
+    E {
+        if (value != 0) mdu_write_lo(grf_read(ins[20:16]), 0);
+    }
+}
+cond_e {
+    match(ins[31:26] == 6'h39);
+    E {
+        if (grf_read(ins[25:21]) != 0) mdu_write_lo(grf_read(ins[20:16]), 0);
+    }
+}
+cond_m {
+    match(ins[31:26] == 6'h3a);
+    D { update 32'd1 << ins[15:11]; }
+    M {
+        if (dm_read(0, 4)[0]) yield mdu_read_lo();
+        else yield 0;
+    }
+}
+cond_ins {
+    match(ins[31:26] == 6'h3b);
+    E {
+        if (ins[0]) mdu_write_hi(grf_read(ins[25:21]), 0);
+    }
+}
+read_m {
+    match(ins[31:26] == 6'h3c);
+    D { update 32'd1 << ins[15:11]; }
+    M { yield mdu_read_hi(); }
+}
+cross {
+    match(ins[31:26] == 6'h37);
+    a: 32;
+    b: 32;
+    D {
+        a = grf_read(ins[25:21]);
+        b = grf_read(ins[20:16]);
+        update 32'd1 << ins[15:11];
+    }
+    E {
+        if (^a) mdu_write_lo(a, 0);
+        else mdu_write_hi(b, 0);
+    }
+    M {
+        data: 32 = dm_read(0, 4);
+        if (!^a) yield data ^ mdu_read_lo();
+        else yield data ^ mdu_read_hi();
+    }
+}

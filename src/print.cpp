@@ -117,7 +117,8 @@ void printInstruction(std::ostream& out, const InstructionIR& ir, std::size_t pr
 void print(std::ostream& out, const ModuleIR& module, bool dependenciesOnly) {
     out << "mdrframe-ir 0.1 " << (dependenciesOnly ? "dependencies" : "full")
         << "\nunit instructions=" << module.instructions.size()
-        << " rf_upper_ports=" << module.readUpperBound << " decode=first-match miss=no-effect\n";
+        << " rf_upper_ports=" << module.readUpperBound << " decode=first-match miss=no-effect"
+        << " buaa=" << (module.target == Target::P6 ? "p6" : "p5") << '\n';
     for (std::size_t i = 0; i < module.instructions.size(); ++i)
         printInstruction(out, module.instructions[i], i, dependenciesOnly);
 }

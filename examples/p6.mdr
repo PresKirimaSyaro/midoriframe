@@ -1,0 +1,371 @@
+// BUAA P6 instruction set. External IM/DM and HI/LO operations.
+
+add {
+    match((ins & 32'hfc00003f) == 32'h00000020);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+
+    D {
+        update 32'd1 << rd;
+    }
+
+    E {
+        yield grf_read(rs) + grf_read(rt);
+    }
+}
+
+sub {
+    match((ins & 32'hfc00003f) == 32'h00000022);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+
+    D {
+        update 32'd1 << rd;
+    }
+
+    E {
+        yield grf_read(rs) - grf_read(rt);
+    }
+}
+
+or {
+    match((ins & 32'hfc00003f) == 32'h00000025);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+
+    D {
+        update 32'd1 << rd;
+    }
+
+    E {
+        yield grf_read(rs) | grf_read(rt);
+    }
+}
+
+sllv {
+    match((ins & 32'hfc00003f) == 32'h00000004);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+
+    D {
+        update 32'd1 << rd;
+    }
+
+    E {
+        yield grf_read(rt) << (grf_read(rs) & 32'd31);
+    }
+}
+
+sll {
+    match((ins & 32'hfc00003f) == 32'h00000000);
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+    shamt: 5 = ins[10:6];
+
+    D {
+        update 32'd1 << rd;
+    }
+
+    E {
+        yield grf_read(rt) << shamt;
+    }
+}
+
+addi {
+    match((ins & 32'hfc000000) == 32'h20000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+
+    D {
+        update 32'd1 << rt;
+    }
+
+    E {
+        yield grf_read(rs) + {{16{imm[15]}}, imm};
+    }
+}
+
+ori {
+    match((ins & 32'hfc000000) == 32'h34000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+
+    D {
+        update 32'd1 << rt;
+    }
+
+    E {
+        yield grf_read(rs) | {16'd0, imm};
+    }
+}
+
+lui {
+    match((ins & 32'hfc000000) == 32'h3c000000);
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+
+    D {
+        update 32'd1 << rt;
+    }
+
+    E {
+        yield {imm, 16'd0};
+    }
+}
+
+lw {
+    match((ins & 32'hfc000000) == 32'h8c000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+
+    D {
+        update 32'd1 << rt;
+    }
+
+    E {
+        addr = grf_read(rs) + {{16{imm[15]}}, imm};
+    }
+
+    M {
+        x: 32 = dm_read(addr, 4);
+        yield x;
+    }
+}
+
+sw {
+    match((ins & 32'hfc000000) == 32'hac000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+
+    E {
+        addr = grf_read(rs) + {{16{imm[15]}}, imm};
+    }
+
+    M {
+        dm_write(addr, grf_read(rt));
+    }
+}
+
+beq {
+    match((ins & 32'hfc000000) == 32'h10000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+
+    D {
+        if (grf_read(rs) == grf_read(rt)) {
+            jump(pc + 32'd4 + {{14{imm[15]}}, imm, 2'b00});
+        }
+    }
+}
+
+bne {
+    match((ins & 32'hfc000000) == 32'h14000000);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+
+    D {
+        if (grf_read(rs) != grf_read(rt)) {
+            jump(pc + 32'd4 + {{14{imm[15]}}, imm, 2'b00});
+        }
+    }
+}
+
+j {
+    match((ins & 32'hfc000000) == 32'h08000000);
+
+    D {
+        pc4: 32 = pc + 32'd4;
+        jump({pc4[31:28], ins[25:0], 2'b00});
+    }
+}
+
+jal {
+    match((ins & 32'hfc000000) == 32'h0c000000);
+
+    D {
+        pc4: 32 = pc + 32'd4;
+        jump({pc4[31:28], ins[25:0], 2'b00});
+        update 32'h80000000;
+        yield pc + 32'd8;
+    }
+}
+
+jr {
+    match((ins & 32'hfc00003f) == 32'h00000008);
+    rs: 5 = ins[25:21];
+
+    D {
+        jump(grf_read(rs));
+    }
+}
+
+jalr {
+    match((ins & 32'hfc00003f) == 32'h00000009);
+    rs: 5 = ins[25:21];
+    rd: 5 = ins[15:11];
+
+    D {
+        jump(grf_read(rs));
+        update 32'd1 << rd;
+        yield pc + 32'd8;
+    }
+}
+
+
+and {
+    match((ins & 32'hfc00003f) == 32'h00000024);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+    D { update 32'd1 << rd; }
+    E { yield grf_read(rs) & grf_read(rt); }
+}
+
+slt {
+    match((ins & 32'hfc00003f) == 32'h0000002a);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+    D { update 32'd1 << rd; }
+    E { yield signed(grf_read(rs)) < signed(grf_read(rt)); }
+}
+
+sltu {
+    match((ins & 32'hfc00003f) == 32'h0000002b);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    rd: 5 = ins[15:11];
+    D { update 32'd1 << rd; }
+    E { yield grf_read(rs) < grf_read(rt); }
+}
+
+andi {
+    match(ins[31:26] == 6'h0c);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    D { update 32'd1 << rt; }
+    E { yield grf_read(rs) & {16'd0, imm}; }
+}
+
+lb {
+    match(ins[31:26] == 6'h20);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+    D { update 32'd1 << rt; }
+    E { addr = grf_read(rs) + {{16{imm[15]}}, imm}; }
+    M { yield signed(dm_read(addr, 1)); }
+}
+
+lh {
+    match(ins[31:26] == 6'h21);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+    D { update 32'd1 << rt; }
+    E { addr = grf_read(rs) + {{16{imm[15]}}, imm}; }
+    M { yield signed(dm_read(addr, 2)); }
+}
+
+sb {
+    match(ins[31:26] == 6'h28);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+    E { addr = grf_read(rs) + {{16{imm[15]}}, imm}; }
+    M { dm_write(addr, 1, grf_read(rt)); }
+}
+
+sh {
+    match(ins[31:26] == 6'h29);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    imm: 16 = ins[15:0];
+    addr: 32;
+    E { addr = grf_read(rs) + {{16{imm[15]}}, imm}; }
+    M { dm_write(addr, 2, grf_read(rt)); }
+}
+
+mult {
+    match((ins & 32'hfc00003f) == 32'h00000018);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    E {
+        res: 64 = signed(grf_read(rs)) * signed(grf_read(rt));
+        mdu_write_lo(res[31:0], 5);
+        mdu_write_hi(res[63:32], 5);
+    }
+}
+
+multu {
+    match((ins & 32'hfc00003f) == 32'h00000019);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    E {
+        res: 64 = grf_read(rs) * grf_read(rt);
+        mdu_write_lo(res[31:0], 5);
+        mdu_write_hi(res[63:32], 5);
+    }
+}
+
+div {
+    match((ins & 32'hfc00003f) == 32'h0000001a);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    E {
+        mdu_write_lo(signed(grf_read(rs)) / signed(grf_read(rt)), 10);
+        mdu_write_hi(signed(grf_read(rs)) % signed(grf_read(rt)), 10);
+    }
+}
+
+divu {
+    match((ins & 32'hfc00003f) == 32'h0000001b);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    E {
+        mdu_write_lo(grf_read(rs) / grf_read(rt), 10);
+        mdu_write_hi(grf_read(rs) % grf_read(rt), 10);
+    }
+}
+
+mfhi {
+    match((ins & 32'hfc00003f) == 32'h00000010);
+    rd: 5 = ins[15:11];
+    D { update 32'd1 << rd; }
+    E { yield mdu_read_hi(); }
+}
+
+mflo {
+    match((ins & 32'hfc00003f) == 32'h00000012);
+    rd: 5 = ins[15:11];
+    D { update 32'd1 << rd; }
+    E { yield mdu_read_lo(); }
+}
+
+mthi {
+    match((ins & 32'hfc00003f) == 32'h00000011);
+    rs: 5 = ins[25:21];
+    E { mdu_write_hi(grf_read(rs), 0); }
+}
+
+mtlo {
+    match((ins & 32'hfc00003f) == 32'h00000013);
+    rs: 5 = ins[25:21];
+    E { mdu_write_lo(grf_read(rs), 0); }
+}

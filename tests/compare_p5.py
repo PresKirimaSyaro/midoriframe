@@ -135,7 +135,7 @@ def compare(args):
     generated.mkdir(parents=True, exist_ok=True)
     reference.mkdir(parents=True, exist_ok=True)
 
-    result = command([str(args.mdrframe.resolve()), "-o", str(generated),
+    result = command([str(args.mdrframe.resolve()), "--buaa=p5", "-o", str(generated),
                       str(ROOT / "examples/p5.mdr")], ROOT)
     require(result, "generate P5 RTL")
     source_files = sorted(args.p5.glob("*.v"))

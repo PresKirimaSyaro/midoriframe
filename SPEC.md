@@ -151,6 +151,9 @@ for (i = 31; i >= 0; i = i - 1) // i 是循环索引，无需声明
 | `grf_read(r)` | D/E/M | 返回指定 GPR 的旧值，按使用级等待或转发；`$0` 恒为零 |
 | `dm_read(addr, size)` | M | 按字节地址读取 `size` 字节，返回相应宽度的无符号值；`size` 必须为常量 1、2 或 4 |
 | `dm_write(addr, val);` | M | 写一个 32 位整字；忽略地址低两位 |
+| `dm_write(addr, size, val);` | M | P6 写入 `size` 字节，`size` 须为常量 1 或 2 |
+| `mdu_write_hi(val, lag);`、`mdu_write_lo(val, lag);` | E | P6 提交 HI/LO 写入 |
+| `mdu_read_hi()`、`mdu_read_lo()` | E/M | P6 读取 HI/LO，返回 32 位无符号值 |
 | `jump(addr);` | D/E/M | 为本条指令指定跳转目标 `addr` |
 | `annul_delay_slot();` | D/E/M | 取消本条指令的延迟槽 |
 | `update bitmap;`、`yield value;` | D/E/M | 更新当前指令的写回承诺 |
@@ -161,7 +164,7 @@ GPR 编号为 `0 ~ 31`，用五位整数指定。
 
 DM 读写控制和地址不能依赖同一次 DM 读数。P5 内置 DM 为小端，字节由低两位选取、半字由 bit 1 选取、整字忽略低两位。需要符号扩展窄读取时，可用 `yield signed(data);`。
 
-`--p6-narrow-writes` 仅用于 IR 与依赖分析，允许三参数形式 `dm_write(addr, size, val);`，其中 `size` 须为 1 或 2。P5 Verilog 后端只接受整字写入。
+P6 的三参数写入按小端字节通道生成 `m_data_byteen` 和 `m_data_wdata`。字节写入使用地址低两位，半字写入使用 bit 1。P5 Verilog 后端只接受整字写入。`--p6-narrow-writes` 允许 P5 目标在 IR 与依赖分析中使用三参数写入。
 
 ### 4.1 多级跳转和延迟槽
 
@@ -291,6 +294,47 @@ bdemclr {
 ```
 
 `bemclr` 在 E 级决定是否清槽。E 级跳转成立时，在写入 EX/MEM 的上升沿更新 PC。E 级跳转未成立时，PC 仍指向延迟槽，等 M 级读取 DM 并判定是否跳转。无论在哪一级结束等待，E 级的清槽结果决定 IF/ID 写入延迟槽还是气泡。[练习题 bemclr](README.md#练习题示例)
+
+### 4.4 P6 的 HI/LO 操作
+
+MDU 原语仅在 `--buaa=p6` 下有效。每条指令定义至多包含一次 `mdu_write_hi` 和一次 `mdu_write_lo`，即使两个调用位于互斥分支也须满足该限制。循环展开后同一写入原语出现多次时，编译器须给出诊断。读取原语可出现在 E、M 级。
+
+`mdu_write_hi(val, lag)` 和 `mdu_write_lo(val, lag)` 的写入值按 32 位赋值规则转换。`lag` 按其表达式位宽解释为无符号周期数，可以依赖 E 级已可用的数据。只有实际执行的写入参与启动和计数。在 E 级结束的上升沿，MDU 锁存各写入的值和 lag。lag 为零时在该上升沿完成写入，lag 非零时在其后的第 lag 个上升沿完成写入。
+
+E 级中任一实际写入的 lag 非零时，`start` 在该 E 级周期有效。`buzy` 从启动采样的上升沿之后保持为 1，直到全部延迟写入完成。HI、LO 的 lag 可以不同，分别在各自的上升沿更新，忙状态持续至两者全部完成。所有实际写入的 lag 均为零时，`start` 和本次操作的忙状态均为零。复位清零 HI、LO，并取消尚未完成的写入。
+
+```mdr
+mult {
+    match((ins & 32'hfc00003f) == 32'h00000018);
+    rs: 5 = ins[25:21];
+    rt: 5 = ins[20:16];
+    E {
+        res: 64 = signed(grf_read(rs)) * signed(grf_read(rt));
+        mdu_write_lo(res[31:0], 5);
+        mdu_write_hi(res[63:32], 5);
+    }
+}
+```
+
+MDU 的资源等待仅发生在 D 级。在 GPR 数据相关阻塞之外，可能执行任一 MDU 原语的指令须检查 `start | buzy`。该值为 1 时保持 PC 和 IF/ID，在 ID/EX 插入气泡，E、M、W 级继续推进。
+
+MDU 原语的执行条件可以依赖指令编码、PC 和 GPR 数据。条件仅依赖指令编码及 PC 时，在 D 级精确判定。条件依赖 `RF[k]` 时，仅当本条指令原有的最早使用级为 D，即 `t_I(k)=0`，该值才可用于精确判定，并须满足 D 级数据就绪与转发要求。`t_I(k)>0` 的 GPR、DM 读数及 HI/LO 读数均视为 D 级未知量。条件包含未知量时，保守认为该原语可能执行。该分析不改变 GPR 的使用级。
+
+例如，若 E 级中的条件使用在 D 级赋值的 `RD1`，则可用 D 级的 `RD1` 判断是否需要等待 MDU。若条件直接读取仅在 E 级使用的 GPR，则即使其运行期条件为假，D 级仍须等待已有 MDU 操作结束。分支未执行任何 MDU 写入时，不产生新的启动请求。
+
+`mdu_read_hi()` 和 `mdu_read_lo()` 返回调用所在级的寄存器值。指令内对同一个 HI 或 LO 先执行写入原语、后执行读取原语的行为未定义，与延迟写入是否完成无关。编译器不检查这类访问顺序。程序可以先读后写，也可以根据互斥路径写入一个寄存器并读取另一个寄存器。
+
+```mdr
+hlswap {
+    match(ins[31:26] == 6'h3f);
+    E {
+        lo: 32 = mdu_read_lo();
+        hi: 32 = mdu_read_hi();
+        mdu_write_hi(lo, 0);
+        mdu_write_lo(hi, 0);
+    }
+}
+```
 
 ## 5. Promise、阻塞和转发
 
@@ -441,11 +485,17 @@ lwxsel {
 
 ## 7. 中间表示与实现约束
 
+`--buaa=p6` 与 `--buaa=p5` 指定编译目标，默认目标为 P6。目标选择同样适用于 IR 和依赖分析输出。P5 目标中的 MDU 原语须诊断，包括不可达分支中的调用。
+
 指令译码定义于生成的 `decode.vh` 中。`DCtrl`、`ECtrl`、`MCtrl` 各自调用 `DECODE_INSTRUCTIONS(IR, valid)`，以本级指令编码和有效位生成 `ins_add` 等指令信号。多个定义匹配时按源码顺序选择首个定义。宏内的译码表达式与控制器共用等价的指令切片和中间信号。
 
 用 `--emit=ir` 查看带位宽、符号、阶段的表达式图。`%N` 表示值编号，`#N` 表示有序副作用，`fit` 标记赋值的位宽上下文。用 `--emit=deps` 查看译码优先级、GPR 读号、`Tuse`、跨级值、候选 bitmap 及 Promise 的 `ready_by`。仅依据 PC 或指令编码的读条件可以提前选择读口；依赖 GPR 或内存的条件采用保守上界。
 
 P5 工程的顶层为 `mips(input clk, reset)`，使用 `FDreg`、`DEreg`、`EMreg`、`MWreg` 连接各级。`DCtrl`、`ECtrl`、`MCtrl` 各自读取本级 IR，用 `ins_add` 这样的单比特信号选择控制逻辑。同一级中等价的指令切片和控制表达式只生成一次。`DCtrl` 提供各使用级的 GPR 请求，`STALL` 根据请求和较早进入流水线的指令的 Promise 决定是否停拍。工程包含 IM、DM、RF 和 P5 测试平台。IM 从 `0x3000` 开始，容量 4,096 字。DM 有 3,072 字。复位清零 DM 和 GPR。已计算的普通跨级值按照使用级传递，尚未消费的 GPR 操作数还可接受后续旁路。
 
-一次编译读取一个输入文件。语言范围为定宽组合逻辑与 P5 指令级副作用，其中循环须在编译期展开。语言不提供用户函数、数组、`case`、`while`、多周期 MDU、HI/LO、中断、异常或用户自定义的跨指令状态。向量宽度上限为 1,048,576 位。编译期常量计算支持至多 64 位，更宽的定宽计算可在 Verilog 中求值。运行期路径和写回目标唯一性无法静态证明时，程序仍须满足上述约束。
+P6 工程共用相同的四个流水寄存器、三个分级控制器、译码宏、RF 和 Promise 机制，另有独立 MDU。顶层端口为 `clk`、`reset`、`i_inst_rdata[31:0]`、`m_data_rdata[31:0]` 输入，以及 `i_inst_addr[31:0]`、`m_data_addr[31:0]`、`m_data_wdata[31:0]`、`m_data_byteen[3:0]`、`m_inst_addr[31:0]`、`w_grf_we`、`w_grf_addr[4:0]`、`w_grf_wdata[31:0]`、`w_inst_addr[31:0]` 输出。存储器由外部提供，CPU 内不生成 IM、DM，写入日志由 testbench 根据顶层端口输出。P6 的 CPU 文件不包含 `$display`。
+
+随附的 P6 testbench 与提供的 `mips_tb.v` 原文一致，测试平台模块名为 `mips_txt`。存储器容量由该外部测试平台决定，其中指令与数据数组各有 4,096 字。
+
+一次编译读取一个输入文件。语言范围为定宽组合逻辑与指令级副作用，其中循环须在编译期展开。语言不提供用户函数、数组、`case`、`while`、中断、异常或用户自定义的跨指令状态。向量宽度上限为 1,048,576 位。编译期常量计算支持至多 64 位，更宽的定宽计算可在 Verilog 中求值。运行期路径和写回目标唯一性无法静态证明时，程序仍须满足上述约束。
 

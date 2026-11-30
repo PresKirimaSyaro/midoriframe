@@ -9,8 +9,9 @@ namespace mdr {
 using ValueId = unsigned;
 using EffectId = unsigned;
 
-enum Source : unsigned { InstructionBits = 1, ProgramCounter = 2, Register = 4, Memory = 8 };
-inline constexpr unsigned runtimeSources = Register | Memory;
+enum Source : unsigned { InstructionBits = 1, ProgramCounter = 2, Register = 4, Memory = 8, HiLo = 16 };
+inline constexpr unsigned runtimeSources = Register | Memory | HiLo;
+enum class Target { P5, P6 };
 
 struct Type {
     unsigned width;
@@ -81,11 +82,13 @@ struct InstructionIR {
 };
 
 struct ModuleIR {
+    Target target = Target::P6;
     std::vector<InstructionIR> instructions;
     unsigned readUpperBound = 0;
 };
 
 struct Options {
+    Target target = Target::P6;
     bool narrowWrites = false;
 };
 

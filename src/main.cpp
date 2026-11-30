@@ -9,9 +9,9 @@
 namespace {
 
 void usage(std::ostream& out) {
-    out << "Usage: mdrframe [--emit=verilog] [-o directory] [--program code.txt] input.mdr\n"
-           "       mdrframe --emit=ir|deps [--p6-narrow-writes] [-o file] input.mdr\n"
-           "Default: generate a Verilog project in <input-stem>.rtl.\n";
+    out << "Usage: mdrframe [--buaa=p6|p5] [--emit=verilog] [-o directory] [--program code.txt] input.mdr\n"
+           "       mdrframe [--buaa=p6|p5] --emit=ir|deps [--p6-narrow-writes] [-o file] input.mdr\n"
+           "Default: BUAA P6, generate a Verilog project in <input-stem>.rtl.\n";
 }
 
 int run(int argc, char** argv) {
@@ -30,6 +30,9 @@ int run(int argc, char** argv) {
         if (arg == "--emit=ir") emit = Emit::Ir;
         else if (arg == "--emit=deps") emit = Emit::Dependencies;
         else if (arg == "--emit=verilog") emit = Emit::Verilog;
+        else if (arg == "--buaa=p5") options.target = mdr::Target::P5;
+        else if (arg == "--buaa=p6") options.target = mdr::Target::P6;
+        else if (arg.starts_with("--buaa=")) throw std::runtime_error("BUAA target must be p5 or p6");
         else if (arg == "--p6-narrow-writes") options.narrowWrites = true;
         else if (arg == "--program" && i + 1 < argc) programImage = argv[++i];
         else if (arg == "-o" && i + 1 < argc) output = argv[++i];
