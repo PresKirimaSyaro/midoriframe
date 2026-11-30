@@ -43,6 +43,11 @@ public:
 
     std::string str() const { return output_.str(); }
 
+    void reuse(const SharedLogic& source) {
+        wires_ = source.wires_;
+        next_ = source.next_;
+    }
+
 private:
     std::map<std::tuple<unsigned, bool, std::string>, std::string> wires_;
     unsigned next_ = 0;
@@ -56,8 +61,8 @@ struct Drive {
 };
 
 struct InstructionCode {
-    std::string name;
-    std::array<std::string, 3> match, localDeclarations, procedures, promise;
+    std::string name, match;
+    std::array<std::string, 3> localDeclarations, procedures, promise;
     std::array<std::vector<Drive>, 3> requests;
     std::array<std::vector<Drive>, 3> jumps, annuls;
     std::array<std::vector<Drive>, 2> laterControl;
@@ -86,15 +91,15 @@ public:
     InstructionEmitter(const InstructionIR& ir, std::array<SharedLogic, 3>& shared)
         : ir_(ir), prefix_("i_" + ir.name + "_"), shared_(shared), constants_(ir) {}
 
+    std::string match() { return truth(get(ir_.match, Stage::D)); }
+
     InstructionCode run() {
         code_.name = ir_.name;
-        for (auto stage : {Stage::D, Stage::E, Stage::M})
-            code_.match[static_cast<unsigned>(stage)] = truth(get(ir_.match, stage));
         requests();
         control();
         memory();
         for (auto stage : {Stage::D, Stage::E, Stage::M}) promise(stage);
-        for (std::size_t stage = 0; stage < code_.match.size(); ++stage) {
+        for (std::size_t stage = 0; stage < declarations_.size(); ++stage) {
             code_.localDeclarations[stage] = declarations_[stage].str();
             code_.procedures[stage] = procedures_[stage].str();
         }
@@ -415,8 +420,8 @@ std::string reduceOr(const std::vector<std::string>& terms) {
 
 std::string flag(const InstructionCode& code) { return "ins_" + code.name; }
 
-void emitDecode(std::ostream& out, const std::vector<InstructionCode>& instructions, std::size_t stage) {
-    out << "\n    // First matching definition wins, even if encodings overlap.\n";
+void emitDecode(std::ostream& out, const std::vector<InstructionCode>& instructions) {
+    out << "    /* First matching definition wins, even if encodings overlap. */\n";
     std::string previous;
     std::vector<std::string> decoded;
     for (std::size_t i = 0; i < instructions.size(); ++i) {
@@ -424,7 +429,7 @@ void emitDecode(std::ostream& out, const std::vector<InstructionCode>& instructi
         const auto matched = "match_" + code.name;
         const auto selected = flag(code);
         out << "    wire " << matched << ";\n"
-            << "    assign " << matched << " = " << code.match[stage] << ";\n"
+            << "    assign " << matched << " = " << code.match << ";\n"
             << "    wire " << selected << ";\n"
             << "    assign " << selected << " = valid && " << matched;
         if (!previous.empty()) out << " && !" << previous;
@@ -441,6 +446,34 @@ void emitDecode(std::ostream& out, const std::vector<InstructionCode>& instructi
         }
     }
     out << "    wire decoded;\n    assign decoded = " << reduceOr(decoded) << ";\n";
+}
+
+std::string decodeHeader(const ModuleIR& module, SharedLogic& shared) {
+    std::array<SharedLogic, 3> decode;
+    std::vector<InstructionCode> instructions;
+    for (const auto& ir : module.instructions) {
+        InstructionCode code;
+        code.name = ir.name;
+        code.match = InstructionEmitter(ir, decode).match();
+        instructions.push_back(std::move(code));
+    }
+    shared.reuse(decode[0]);
+
+    std::ostringstream body;
+    body << decode[0].str();
+    emitDecode(body, instructions);
+    std::ostringstream out;
+    out << "`ifndef MDR_DECODE_VH\n`define MDR_DECODE_VH\n\n"
+        << "`define DECODE_INSTRUCTIONS(IR, valid) \\\n";
+    std::istringstream lines(body.str());
+    std::string line;
+    while (std::getline(lines, line)) {
+        out << line;
+        if (lines.peek() != std::char_traits<char>::eof()) out << " \\";
+        out << '\n';
+    }
+    out << "\n`endif\n";
+    return out.str();
 }
 
 class SignalEmitter {
@@ -631,7 +664,7 @@ void emitPorts(std::ostream& out, Stage stage, const PipelineLayout& layout) {
     const auto ports = layout.rfPorts;
     const auto rfBits = ports * 38;
     const char* name = stage == Stage::D ? "DCtrl" : stage == Stage::E ? "ECtrl" : "MCtrl";
-    out << "`include \"Promise.vh\"\n\nmodule " << name << "(\n"
+    out << "`include \"Promise.vh\"\n`include \"decode.vh\"\n\nmodule " << name << "(\n"
         << "    input valid,\n    input [31:0] IR, PC,\n";
     switch (stage) {
     case Stage::D:
@@ -666,8 +699,12 @@ void emitPorts(std::ostream& out, Stage stage, const PipelineLayout& layout) {
 
 } // namespace
 
-std::array<std::string, 3> controllers(const ModuleIR& module, PipelineLayout& layout) {
+ControllerFiles controllers(const ModuleIR& module, PipelineLayout& layout) {
+    ControllerFiles files;
+    SharedLogic decode;
+    files.decode = decodeHeader(module, decode);
     std::array<SharedLogic, 3> shared;
+    for (auto& stage : shared) stage.reuse(decode);
     std::vector<InstructionCode> instructions;
     for (const auto& instruction : module.instructions) {
         instructions.push_back(InstructionEmitter(instruction, shared).run());
@@ -682,16 +719,15 @@ std::array<std::string, 3> controllers(const ModuleIR& module, PipelineLayout& l
             if (!payload.empty()) instruction.payloadDrivers[bank].push_back({"1'b1", std::move(payload)});
         }
 
-    std::array<std::string, 3> files;
     for (const auto stage : {Stage::D, Stage::E, Stage::M}) {
         const auto index = static_cast<unsigned>(stage);
         std::ostringstream out;
         emitPorts(out, stage, layout);
+        out << "\n    `DECODE_INSTRUCTIONS(IR, valid)\n";
         emitOperands(out, layout.rfPorts, stage);
         for (const auto& instruction : instructions) out << instruction.localDeclarations[index];
         out << shared[index].str();
         for (const auto& instruction : instructions) out << instruction.procedures[index];
-        emitDecode(out, instructions, index);
 
         SignalEmitter signals(out, instructions);
         if (stage == Stage::D) {
@@ -718,7 +754,7 @@ std::array<std::string, 3> controllers(const ModuleIR& module, PipelineLayout& l
         }
         emitPromise(out, instructions, stage);
         out << "endmodule\n";
-        files[index] = out.str();
+        files.stages[index] = out.str();
     }
     return files;
 }

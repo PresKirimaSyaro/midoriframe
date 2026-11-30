@@ -441,6 +441,8 @@ lwxsel {
 
 ## 7. 中间表示与实现约束
 
+指令译码定义于生成的 `decode.vh` 中。`DCtrl`、`ECtrl`、`MCtrl` 各自调用 `DECODE_INSTRUCTIONS(IR, valid)`，以本级指令编码和有效位生成 `ins_add` 等指令信号。多个定义匹配时按源码顺序选择首个定义。宏内的译码表达式与控制器共用等价的指令切片和中间信号。
+
 用 `--emit=ir` 查看带位宽、符号、阶段的表达式图。`%N` 表示值编号，`#N` 表示有序副作用，`fit` 标记赋值的位宽上下文。用 `--emit=deps` 查看译码优先级、GPR 读号、`Tuse`、跨级值、候选 bitmap 及 Promise 的 `ready_by`。仅依据 PC 或指令编码的读条件可以提前选择读口；依赖 GPR 或内存的条件采用保守上界。
 
 P5 工程的顶层为 `mips(input clk, reset)`，使用 `FDreg`、`DEreg`、`EMreg`、`MWreg` 连接各级。`DCtrl`、`ECtrl`、`MCtrl` 各自读取本级 IR，用 `ins_add` 这样的单比特信号选择控制逻辑。同一级中等价的指令切片和控制表达式只生成一次。`DCtrl` 提供各使用级的 GPR 请求，`STALL` 根据请求和较早进入流水线的指令的 Promise 决定是否停拍。工程包含 IM、DM、RF 和 P5 测试平台。IM 从 `0x3000` 开始，容量 4,096 字。DM 有 3,072 字。复位清零 DM 和 GPR。已计算的普通跨级值按照使用级传递，尚未消费的 GPR 操作数还可接受后续旁路。

@@ -18,7 +18,12 @@ struct PipelineLayout {
     unsigned emBits = 1;
 };
 
-std::array<std::string, 3> controllers(const ModuleIR& module, PipelineLayout& layout);
+struct ControllerFiles {
+    std::array<std::string, 3> stages;
+    std::string decode;
+};
+
+ControllerFiles controllers(const ModuleIR& module, PipelineLayout& layout);
 std::string top(const PipelineLayout& layout);
 std::string hex32(std::uint32_t value);
 }

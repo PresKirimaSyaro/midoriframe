@@ -78,9 +78,10 @@ void emitVerilog(const ModuleIR& module, const std::filesystem::path& directory,
     const auto obsolete = legacyController(directory);
     std::filesystem::create_directories(directory);
     writeFile(directory / "mips.v", top);
-    writeFile(directory / "DCtrl.v", controllers[0]);
-    writeFile(directory / "ECtrl.v", controllers[1]);
-    writeFile(directory / "MCtrl.v", controllers[2]);
+    writeFile(directory / "DCtrl.v", controllers.stages[0]);
+    writeFile(directory / "ECtrl.v", controllers.stages[1]);
+    writeFile(directory / "MCtrl.v", controllers.stages[2]);
+    writeFile(directory / "decode.vh", controllers.decode);
     writeFile(directory / "STALL.v", resource(rtl::STALL_v));
     writeFile(directory / "IM.v", resource(rtl::IM_v));
     writeFile(directory / "DM.v", resource(rtl::DM_v));
